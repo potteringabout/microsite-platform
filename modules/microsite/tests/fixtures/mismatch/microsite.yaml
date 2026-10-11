@@ -1,0 +1,7 @@
+name: fixture-mismatch
+owner: platform
+exposure: internal
+vpc: shared-apps
+api: { spec: api/openapi.yaml }
+functions:
+  - { name: list-claims, handler: api/src/list_claims.handler }

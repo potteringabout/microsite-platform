@@ -1,0 +1,8 @@
+name: fixture-internal
+owner: platform
+exposure: internal
+vpc: shared-apps
+api: { spec: api/openapi.yaml }
+functions:
+  - { name: list-claims, handler: api/src/list_claims.handler }
+  - { name: get-claim, handler: api/src/get_claim.handler }

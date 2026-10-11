@@ -1,0 +1,218 @@
+# Platform-owned reusable workflow: build, plan, policy-check, apply, publish,
+# smoke test. Sites call it from deploy.yml and never change it.
+#
+# In production this lives in the platform repo and sites pin it, e.g.
+#   uses: potteringabout/microsite-platform/.github/workflows/microsite.yml@v1
+#
+# Each GitHub environment (dev, test, prod) needs these variables:
+#   AWS_ROLE_ARN     role the workflow assumes via OIDC
+#   AWS_REGION       region the site deploys to
+#   TF_STATE_BUCKET  S3 bucket for Terraform state
+# Put required reviewers on the prod environment to get the approval gate.
+
+name: microsite
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: dev, test or prod
+        type: string
+        required: true
+      instance:
+        description: Optional suffix for a parallel copy, e.g. pr-42 for a preview
+        type: string
+        default: ""
+      destroy:
+        description: Tear the instance down instead of deploying it
+        type: boolean
+        default: false
+      smoke_runner:
+        description: Runner label for smoke tests. Internal sites need a runner inside the VPC.
+        type: string
+        default: ubuntu-latest
+      platform_ref:
+        description: Git ref of the platform repo to use for this run
+        type: string
+    outputs:
+      url:
+        value: ${{ jobs.deploy.outputs.url }}
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TERRAFORM_VERSION: "1.16.5"
+  CONFTEST_VERSION: "0.62.0"
+
+concurrency:
+  group: microsite-${{ inputs.environment }}-${{ inputs.instance || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ !inputs.destroy }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - name: Validate manifest
+        run: |
+          pip install --quiet pyyaml jsonschema
+          make validate
+
+      - name: Install
+        run: make install
+      - name: Test
+        run: make test
+      - name: Build frontend
+        run: make build
+      - name: Package API
+        run: make package
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: |
+            web/dist
+            build/api.zip
+          retention-days: 7
+
+  deploy:
+    if: ${{ !inputs.destroy }}
+    needs: build
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      url: ${{ steps.out.outputs.url }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: site
+          path: .platform
+
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terraform init
+        run: |
+          name=$(yq '.name' ../microsite.yaml)
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=microsites/${name}/${{ inputs.environment }}/${{ inputs.instance || 'main' }}.tfstate" \
+            -backend-config="region=${{ vars.AWS_REGION }}"
+
+      - name: Terraform plan
+        run: |
+          terraform plan -input=false -out=tfplan \
+            -var environment=${{ inputs.environment }} \
+            -var instance=${{ inputs.instance }}
+          terraform show -json tfplan > plan.json
+
+      - name: Policy check
+        run: |
+          curl -sSL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" | tar xz conftest
+          ./conftest test --policy ../platform/policy plan.json
+
+      - name: Terraform apply
+        run: terraform apply -input=false tfplan
+
+      - name: Publish frontend
+        id: out
+        run: |
+          bucket=$(terraform output -raw web_bucket)
+          output=$(yq '.frontend.output // "web/dist"' ../microsite.yaml)
+          # Hashed assets cache forever; index.html is always revalidated.
+          aws s3 sync "../${output}" "s3://${bucket}" --delete --exclude index.html \
+            --cache-control "public, max-age=31536000, immutable"
+          aws s3 cp "../${output}/index.html" "s3://${bucket}/index.html" \
+            --cache-control "no-cache"
+          dist=$(terraform output -raw cloudfront_distribution_id 2>/dev/null || true)
+          if [ -n "$dist" ] && [ "$dist" != "null" ]; then
+            aws cloudfront create-invalidation --distribution-id "$dist" --paths "/index.html" >/dev/null
+          fi
+          echo "url=$(terraform output -raw url)" >> "$GITHUB_OUTPUT"
+
+  smoke:
+    if: ${{ !inputs.destroy }}
+    needs: deploy
+    runs-on: ${{ inputs.smoke_runner }}
+    steps:
+      - name: Smoke test
+        env:
+          URL: ${{ needs.deploy.outputs.url }}
+        run: |
+          # Internal sites answer with a sign-in redirect (302) or 401 to an
+          # unauthenticated runner; that still proves DNS, ALB and routing.
+          for path in / /api/; do
+            for i in $(seq 1 12); do
+              code=$(curl -s -o /dev/null -w '%{http_code}' "${URL}${path}" || echo 000)
+              case "$code" in 2??|3??|401|403|404) echo "${path} -> ${code}"; break ;; esac
+              [ "$i" = 12 ] && { echo "${path} -> ${code}"; exit 1; }
+              sleep 10
+            done
+          done
+
+  destroy:
+    if: ${{ inputs.destroy }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      id-token: write
+      contents: read
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: potteringabout/microsite-platform
+          ref: ${{ inputs.platform_ref }}
+          path: .
+
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terraform destroy
+        run: |
+          if [ "${{ inputs.environment }}" = "prod" ] && [ -z "${{ inputs.instance }}" ]; then
+            echo "Refusing to destroy the main prod instance from the pipeline." >&2
+            exit 1
+          fi
+          name=$(yq '.name' ../microsite.yaml)
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=microsites/${name}/${{ inputs.environment }}/${{ inputs.instance || 'main' }}.tfstate" \
+            -backend-config="region=${{ vars.AWS_REGION }}"
+          # The plan reads the API zip's hash; an empty placeholder is enough to destroy.
+          mkdir -p ../build && touch ../build/api.zip
+          # VPC Lambdas can hold ENIs for a while after deletion.
+          terraform destroy -input=false -auto-approve \
+            -var environment=${{ inputs.environment }} \
+            -var instance=${{ inputs.instance }}

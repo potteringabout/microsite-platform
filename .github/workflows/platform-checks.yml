@@ -1,0 +1,41 @@
+# Checks for the platform pieces (module, schema, policy). These move to the
+# platform repo when it is split out.
+
+name: platform-checks
+
+on:
+  pull_request:
+    paths: ["platform/**", "infra/**", ".github/workflows/**"]
+  push:
+    branches: [main]
+    paths: ["platform/**", "infra/**", ".github/workflows/**"]
+
+permissions:
+  contents: read
+
+env:
+  CONFTEST_VERSION: "0.62.0"
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.16.5"
+          terraform_wrapper: false
+
+      - name: Terraform fmt
+        run: terraform fmt -check -recursive
+
+      - name: Terraform validate
+        run: terraform -chdir=infra init -backend=false -input=false && terraform -chdir=infra validate
+
+      - name: Module tests (mocked AWS)
+        run: make tf-test
+
+      - name: Policy tests
+        run: |
+          curl -sSL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" | tar xz conftest
+          ./conftest verify --policy platform/policy

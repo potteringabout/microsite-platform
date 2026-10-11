@@ -1,0 +1,9 @@
+name: fixture-public
+owner: platform
+exposure: public
+domain: fixture.example.com
+vpc: shared-apps
+api: { spec: api/openapi.yaml, auth: cognito }
+functions:
+  - { name: list-claims, handler: api/src/list_claims.handler }
+  - { name: get-claim, handler: api/src/get_claim.handler, egress: [rds-claims] }
