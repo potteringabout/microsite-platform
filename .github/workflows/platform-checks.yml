@@ -1,14 +1,11 @@
-# Checks for the platform pieces (module, schema, policy). These move to the
-# platform repo when it is split out.
+# Checks for the platform pieces (root config, module, schema, policy).
 
 name: platform-checks
 
 on:
   pull_request:
-    paths: ["platform/**", "infra/**", ".github/workflows/**"]
   push:
     branches: [main]
-    paths: ["platform/**", "infra/**", ".github/workflows/**"]
 
 permissions:
   contents: read
@@ -30,7 +27,7 @@ jobs:
         run: terraform fmt -check -recursive
 
       - name: Terraform validate
-        run: terraform -chdir=infra init -backend=false -input=false && terraform -chdir=infra validate
+        run: terraform init -backend=false -input=false && terraform validate
 
       - name: Module tests (mocked AWS)
         run: make tf-test
@@ -38,4 +35,4 @@ jobs:
       - name: Policy tests
         run: |
           curl -sSL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" | tar xz conftest
-          ./conftest verify --policy platform/policy
+          ./conftest verify --policy policy

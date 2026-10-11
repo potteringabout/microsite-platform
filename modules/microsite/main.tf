@@ -52,7 +52,7 @@ locals {
 
 # ---------------------------------------------------------------------------
 # Platform lookups. The platform team publishes these; sites only read them.
-# Contract documented in platform/README.md.
+# Contract documented in README.md at the repo root.
 # ---------------------------------------------------------------------------
 
 data "aws_ssm_parameter" "env" {

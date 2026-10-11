@@ -2,7 +2,7 @@
 #
 # The pipeline supplies the backend settings and variables, e.g.
 #   terraform init -backend-config="bucket=..." -backend-config="key=microsites/claims-tracker/dev/main.tfstate"
-#   terraform plan -var environment=dev -var instance=pr-42
+#   terraform plan -var environment=dev -var instance=pr-42 -var site_root=$GITHUB_WORKSPACE
 
 terraform {
   required_version = ">= 1.9"
@@ -31,7 +31,7 @@ variable "site_root" {
 }
 
 module "site" {
-  source      = "../modules/microsite"
+  source      = "./modules/microsite"
   site_root   = var.site_root
   environment = var.environment
   instance    = var.instance

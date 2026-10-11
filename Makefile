@@ -1,28 +1,18 @@
-# Local commands. CI runs the same targets.
-.PHONY: install validate test build package dev tf-test
+# Local commands. CI (platform-checks.yml) runs the same targets.
+.PHONY: test fmt validate tf-test policy-test
 
-install:
-	cd web && npm ci
-	cd api && npm ci
+test: validate tf-test policy-test
 
+fmt:
+	terraform fmt -recursive
+
+# Root config the site pipeline runs (backend skipped, nothing touches AWS).
 validate:
-	python3 platform/scripts/validate_manifest.py .
+	terraform init -backend=false -input=false >/dev/null && terraform validate
 
-test: validate
-	cd api && npm test
-
-build:
-	cd web && npm run build
-
-# Lambda zip: the api/ folder, so handlers resolve as api/src/<file>.handler
-package:
-	rm -rf build && mkdir -p build
-	cd api && npm ci --omit=dev
-	zip -qr build/api.zip api/package.json api/src $$( [ -d api/node_modules ] && echo api/node_modules )
-
-dev:
-	cd web && npm run dev
-
-# Offline tests for the platform module (mocked AWS, no credentials).
+# Offline tests for the composite module (mocked AWS, no credentials).
 tf-test:
-	cd platform/modules/microsite && terraform init -backend=false -input=false >/dev/null && terraform test
+	cd modules/microsite && terraform init -backend=false -input=false >/dev/null && terraform test
+
+policy-test:
+	conftest verify --policy policy

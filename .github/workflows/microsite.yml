@@ -1,8 +1,15 @@
 # Platform-owned reusable workflow: build, plan, policy-check, apply, publish,
 # smoke test. Sites call it from deploy.yml and never change it.
 #
-# In production this lives in the platform repo and sites pin it, e.g.
-#   uses: potteringabout/microsite-platform/.github/workflows/microsite.yml@v1
+# Sites pin it to a release tag and pass the same tag as platform_ref, e.g.
+#   uses: potteringabout/microsite-platform/.github/workflows/microsite.yml@v1.0.0
+#   with:
+#     platform_ref: v1.0.0
+#   secrets:
+#     platform_token: ${{ secrets.PLATFORM_REPO_TOKEN }}
+#
+# The site repo is checked out at the workspace root and this repo at
+# .platform; Terraform runs in .platform with site_root pointing back up.
 #
 # Each GitHub environment (dev, test, prod) needs these variables:
 #   AWS_ROLE_ARN     role the workflow assumes via OIDC
@@ -32,8 +39,13 @@ on:
         type: string
         default: ubuntu-latest
       platform_ref:
-        description: Git ref of the platform repo to use for this run
+        description: Platform repo ref to check out. Must match the @ref in `uses:`.
         type: string
+        required: true
+    secrets:
+      platform_token:
+        description: Token that can read this repo. Needed while it is private.
+        required: false
     outputs:
       url:
         value: ${{ jobs.deploy.outputs.url }}
@@ -53,6 +65,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: potteringabout/microsite-platform
+          ref: ${{ inputs.platform_ref }}
+          token: ${{ secrets.platform_token || github.token }}
+          path: .platform
 
       - uses: actions/setup-python@v6
         with:
@@ -64,12 +82,12 @@ jobs:
       - name: Validate manifest
         run: |
           pip install --quiet pyyaml jsonschema
-          make validate
+          make validate PLATFORM_DIR=.platform
 
       - name: Install
         run: make install
       - name: Test
-        run: make test
+        run: make test PLATFORM_DIR=.platform
       - name: Build frontend
         run: make build
       - name: Package API
@@ -95,13 +113,19 @@ jobs:
       url: ${{ steps.out.outputs.url }}
     defaults:
       run:
-        working-directory: .
+        working-directory: .platform
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: potteringabout/microsite-platform
+          ref: ${{ inputs.platform_ref }}
+          token: ${{ secrets.platform_token || github.token }}
+          path: .platform
       - uses: actions/download-artifact@v5
         with:
           name: site
-          path: .platform
+          path: .
 
       - uses: aws-actions/configure-aws-credentials@v5
         with:
@@ -124,6 +148,7 @@ jobs:
       - name: Terraform plan
         run: |
           terraform plan -input=false -out=tfplan \
+            -var site_root="$GITHUB_WORKSPACE" \
             -var environment=${{ inputs.environment }} \
             -var instance=${{ inputs.instance }}
           terraform show -json tfplan > plan.json
@@ -131,7 +156,7 @@ jobs:
       - name: Policy check
         run: |
           curl -sSL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" | tar xz conftest
-          ./conftest test --policy ../platform/policy plan.json
+          ./conftest test --policy policy plan.json
 
       - name: Terraform apply
         run: terraform apply -input=false tfplan
@@ -181,13 +206,15 @@ jobs:
       contents: read
     defaults:
       run:
-        working-directory: .
+        working-directory: .platform
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/checkout@v5
         with:
           repository: potteringabout/microsite-platform
           ref: ${{ inputs.platform_ref }}
-          path: .
+          token: ${{ secrets.platform_token || github.token }}
+          path: .platform
 
       - uses: aws-actions/configure-aws-credentials@v5
         with:
@@ -214,5 +241,6 @@ jobs:
           mkdir -p ../build && touch ../build/api.zip
           # VPC Lambdas can hold ENIs for a while after deletion.
           terraform destroy -input=false -auto-approve \
+            -var site_root="$GITHUB_WORKSPACE" \
             -var environment=${{ inputs.environment }} \
             -var instance=${{ inputs.instance }}

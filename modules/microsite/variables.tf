@@ -31,7 +31,7 @@ variable "api_package" {
 }
 
 variable "platform_ssm_prefix" {
-  description = "SSM Parameter Store prefix where the platform team publishes shared settings (see platform/README.md)."
+  description = "SSM Parameter Store prefix where the platform team publishes shared settings (see the repo README)."
   type        = string
   default     = "/microsite-platform"
 }

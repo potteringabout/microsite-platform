@@ -2,7 +2,7 @@
 # These are the backstops that make it safe for teams (and their AI tools)
 # to change sites without platform review of every PR.
 #
-#   conftest test --policy platform/policy plan.json
+#   conftest test --policy policy plan.json
 
 package main
 

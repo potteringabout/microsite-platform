@@ -5,7 +5,7 @@ Runs the JSON schema, then the cross-file rules the schema cannot express:
 every operationId in the OpenAPI spec names a function, every function is
 used by a route, and every handler file exists.
 
-Usage: python3 platform/scripts/validate_manifest.py [site_root]
+Usage: python3 scripts/validate_manifest.py [site_root]
 Needs: pip install pyyaml jsonschema
 """
 

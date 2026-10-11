@@ -1,21 +1,61 @@
-# Platform pieces
+# Microsite platform
 
-Everything here belongs to the platform team and moves to its own repo
-before rollout. Sites pin it by version.
+The platform team's half of the microsite framework: the composite Terraform
+module, the manifest schema and validator, the plan policy and the reusable
+deploy workflow. Site repos (copied from `microsite-template`) pin a release
+of this repo; they never copy its contents.
 
 | Path | What |
 |---|---|
+| `.github/workflows/microsite.yml` | Reusable workflow sites call: build, plan, policy, apply, publish, smoke |
+| `main.tf` | Root config the workflow runs, pointed at a site checkout via `site_root` |
 | `modules/microsite/` | Composite module. Reads `microsite.yaml` + the OpenAPI spec |
 | `modules/placeholders/` | Stand-ins for the in-house modules (see its README) |
 | `schema/microsite.schema.json` | Manifest schema |
-| `scripts/validate_manifest.py` | Schema + cross-file checks, run by `make validate` |
+| `scripts/validate_manifest.py` | Schema + cross-file checks, run by a site's `make validate` |
 | `policy/` | Conftest policy run on every plan, with tests |
+| `.github/workflows/platform-checks.yml` | Checks for this repo |
 
-Run the module tests (AWS is mocked, no credentials needed):
+## How sites use it
+
+A site's `deploy.yml` calls the workflow at a tag and passes the same tag as
+`platform_ref`; its `Makefile` clones that tag into `.platform/` for
+`make validate`:
+
+```yaml
+uses: potteringabout/microsite-platform/.github/workflows/microsite.yml@v1.0.0
+with:
+  platform_ref: v1.0.0
+  environment: dev
+secrets:
+  platform_token: ${{ secrets.PLATFORM_REPO_TOKEN }}
+```
+
+In each job the site is checked out at the workspace root and this repo at
+`.platform/`; Terraform runs in `.platform/` with
+`-var site_root=$GITHUB_WORKSPACE`.
+
+While this repo is private:
+
+- Settings → Actions → General → **Access**: allow repositories in the
+  organisation, so sites can call the workflow.
+- Sites pass `platform_token`: a token (ideally a GitHub App installation
+  token) with read access to this repo. A site's own `GITHUB_TOKEN` cannot
+  check out another private repo.
+
+## Releasing
+
+Tag releases `vMAJOR.MINOR.PATCH` and push the tag. Sites upgrade by bumping
+the `@ref` and `platform_ref` in `deploy.yml` and `PLATFORM_REF` in their
+`Makefile` together. A change to the schema or policy that existing
+manifests may fail is a major version.
+
+## Testing
+
+AWS is mocked, no credentials needed:
 
 ```sh
-make tf-test
-conftest verify --policy platform/policy
+make test   # terraform validate + module tests + conftest verify
 ```
 
 ## Settings the module reads from SSM
