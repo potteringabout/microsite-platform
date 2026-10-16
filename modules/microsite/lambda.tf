@@ -2,17 +2,20 @@
 # They can reach the VPC's interface endpoints and the S3/DynamoDB gateway
 # endpoints. Anything else comes from a named egress target, which hands the
 # function a platform-owned "client" security group and the IAM it needs.
+# Static sites have no functions, so none of this is created for them.
 
 data "aws_vpc" "this" {
-  id = local.vpc.vpc_id
+  count = local.has_api ? 1 : 0
+  id    = local.vpc.vpc_id
 }
 
 data "aws_ec2_managed_prefix_list" "gateway" {
-  for_each = toset(["s3", "dynamodb"])
+  for_each = local.has_api ? toset(["s3", "dynamodb"]) : toset([])
   name     = "com.amazonaws.${data.aws_region.current.region}.${each.key}"
 }
 
 resource "aws_security_group" "functions" {
+  count       = local.has_api ? 1 : 0
   name_prefix = "${local.site_id}-fn-"
   description = "Lambda functions for ${local.site_id}"
   vpc_id      = local.vpc.vpc_id
@@ -24,18 +27,30 @@ resource "aws_security_group" "functions" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "endpoints" {
-  security_group_id = aws_security_group.functions.id
+  count             = local.has_api ? 1 : 0
+  security_group_id = aws_security_group.functions[0].id
   description       = "HTTPS to VPC interface endpoints"
   ip_protocol       = "tcp"
   from_port         = 443
   to_port           = 443
-  cidr_ipv4         = data.aws_vpc.this.cidr_block
+  cidr_ipv4         = data.aws_vpc.this[0].cidr_block
+}
+
+# These had no count before static sites were supported (v1.0.0).
+moved {
+  from = aws_security_group.functions
+  to   = aws_security_group.functions[0]
+}
+
+moved {
+  from = aws_vpc_security_group_egress_rule.endpoints
+  to   = aws_vpc_security_group_egress_rule.endpoints[0]
 }
 
 resource "aws_vpc_security_group_egress_rule" "gateway_endpoints" {
   for_each = data.aws_ec2_managed_prefix_list.gateway
 
-  security_group_id = aws_security_group.functions.id
+  security_group_id = aws_security_group.functions[0].id
   description       = "HTTPS to the ${each.key} gateway endpoint"
   ip_protocol       = "tcp"
   from_port         = 443
@@ -58,7 +73,7 @@ module "function" {
 
   subnet_ids = local.vpc.subnet_ids
   security_group_ids = concat(
-    [aws_security_group.functions.id],
+    [aws_security_group.functions[0].id],
     [for t in each.value.egress : local.egress[t].client_security_group_id],
   )
 
@@ -80,7 +95,7 @@ resource "aws_lambda_permission" "api" {
   action        = "lambda:InvokeFunction"
   function_name = module.function[each.key].function_name
   principal     = "apigateway.amazonaws.com"
-  source_arn    = "${module.api.execution_arn}/*/*"
+  source_arn    = "${module.api[0].execution_arn}/*/*"
 }
 
 resource "aws_cloudwatch_metric_alarm" "errors" {

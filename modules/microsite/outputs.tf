@@ -18,7 +18,8 @@ output "cloudfront_distribution_id" {
 }
 
 output "api_id" {
-  value = module.api.id
+  description = "REST API id, or null for a static site."
+  value       = one(module.api[*].id)
 }
 
 output "function_names" {

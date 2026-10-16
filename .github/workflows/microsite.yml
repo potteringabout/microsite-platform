@@ -91,7 +91,13 @@ jobs:
       - name: Build frontend
         run: make build
       - name: Package API
-        run: make package
+        run: |
+          if [ "$(yq 'has("api")' microsite.yaml)" = "true" ]; then
+            make package
+          else
+            # Static site: nothing to package. A placeholder keeps the artifact layout the same.
+            mkdir -p build && touch build/api.zip
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -111,6 +117,7 @@ jobs:
       contents: read
     outputs:
       url: ${{ steps.out.outputs.url }}
+      has_api: ${{ steps.out.outputs.has_api }}
     defaults:
       run:
         working-directory: .platform
@@ -176,6 +183,7 @@ jobs:
             aws cloudfront create-invalidation --distribution-id "$dist" --paths "/index.html" >/dev/null
           fi
           echo "url=$(terraform output -raw url)" >> "$GITHUB_OUTPUT"
+          echo "has_api=$(yq 'has("api")' ../microsite.yaml)" >> "$GITHUB_OUTPUT"
 
   smoke:
     if: ${{ !inputs.destroy }}
@@ -185,10 +193,13 @@ jobs:
       - name: Smoke test
         env:
           URL: ${{ needs.deploy.outputs.url }}
+          HAS_API: ${{ needs.deploy.outputs.has_api }}
         run: |
           # Internal sites answer with a sign-in redirect (302) or 401 to an
           # unauthenticated runner; that still proves DNS, ALB and routing.
-          for path in / /api/; do
+          paths="/"
+          [ "$HAS_API" = "true" ] && paths="/ /api/"
+          for path in $paths; do
             for i in $(seq 1 12); do
               code=$(curl -s -o /dev/null -w '%{http_code}' "${URL}${path}" || echo 000)
               case "$code" in 2??|3??|401|403|404) echo "${path} -> ${code}"; break ;; esac

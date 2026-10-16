@@ -5,7 +5,11 @@
   "description": "Per-site manifest consumed by the microsite Terraform module and the shared pipeline.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["name", "owner", "exposure", "vpc", "api", "functions"],
+  "required": ["name", "owner", "exposure"],
+  "dependentRequired": {
+    "api": ["functions", "vpc"],
+    "functions": ["api"]
+  },
   "properties": {
     "name": {
       "type": "string",
@@ -29,7 +33,7 @@
     "vpc": {
       "type": "string",
       "pattern": "^[a-z0-9-]+$",
-      "description": "VPC alias registered by the platform team."
+      "description": "VPC alias registered by the platform team. Required when the site has an API; the functions run in it."
     },
     "frontend": {
       "type": "object",
@@ -44,6 +48,7 @@
     },
     "api": {
       "type": "object",
+      "description": "Optional. Leave out api, functions and vpc for a static site.",
       "additionalProperties": false,
       "required": ["spec"],
       "properties": {

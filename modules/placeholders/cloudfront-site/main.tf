@@ -1,5 +1,6 @@
 # PLACEHOLDER for the in-house CloudFront module. See ../README.md.
 # Two origins on one hostname: S3 (default) and API Gateway (/api/*).
+# The API origin is left out when api_domain_name is null (static sites).
 
 locals {
   # AWS managed policies
@@ -31,16 +32,19 @@ resource "aws_cloudfront_distribution" "this" {
     origin_access_control_id = aws_cloudfront_origin_access_control.this.id
   }
 
-  origin {
-    origin_id   = "api"
-    domain_name = var.api_domain_name
-    origin_path = var.api_origin_path
+  dynamic "origin" {
+    for_each = var.api_domain_name == null ? [] : [1]
+    content {
+      origin_id   = "api"
+      domain_name = var.api_domain_name
+      origin_path = var.api_origin_path
 
-    custom_origin_config {
-      http_port              = 80
-      https_port             = 443
-      origin_protocol_policy = "https-only"
-      origin_ssl_protocols   = ["TLSv1.2"]
+      custom_origin_config {
+        http_port              = 80
+        https_port             = 443
+        origin_protocol_policy = "https-only"
+        origin_ssl_protocols   = ["TLSv1.2"]
+      }
     }
   }
 
@@ -59,19 +63,22 @@ resource "aws_cloudfront_distribution" "this" {
     }
   }
 
-  ordered_cache_behavior {
-    path_pattern               = "/api/*"
-    target_origin_id           = "api"
-    viewer_protocol_policy     = "https-only"
-    allowed_methods            = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
-    cached_methods             = ["GET", "HEAD"]
-    cache_policy_id            = local.caching_disabled
-    origin_request_policy_id   = local.all_viewer_except_host
-    response_headers_policy_id = local.security_headers
+  dynamic "ordered_cache_behavior" {
+    for_each = var.api_domain_name == null ? [] : [1]
+    content {
+      path_pattern               = "/api/*"
+      target_origin_id           = "api"
+      viewer_protocol_policy     = "https-only"
+      allowed_methods            = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+      cached_methods             = ["GET", "HEAD"]
+      cache_policy_id            = local.caching_disabled
+      origin_request_policy_id   = local.all_viewer_except_host
+      response_headers_policy_id = local.security_headers
 
-    function_association {
-      event_type   = "viewer-request"
-      function_arn = var.api_function_arn
+      function_association {
+        event_type   = "viewer-request"
+        function_arn = var.api_function_arn
+      }
     }
   }
 

@@ -3,7 +3,8 @@
 
 Runs the JSON schema, then the cross-file rules the schema cannot express:
 every operationId in the OpenAPI spec names a function, every function is
-used by a route, and every handler file exists.
+used by a route, and every handler file exists. Static sites (no api) only
+need the schema.
 
 Usage: python3 scripts/validate_manifest.py [site_root]
 Needs: pip install pyyaml jsonschema
@@ -26,7 +27,7 @@ def main(root: Path) -> int:
         f"microsite.yaml: {'/'.join(map(str, e.absolute_path)) or '(root)'}: {e.message}"
         for e in Draft202012Validator(schema).iter_errors(manifest)
     ]
-    if errors:
+    if errors or "api" not in manifest:
         return report(errors)
 
     spec_path = root / manifest["api"]["spec"]

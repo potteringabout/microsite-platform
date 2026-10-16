@@ -19,12 +19,14 @@ locals {
   # claims-tracker-dev, or claims-tracker-dev-pr-42 for a preview.
   site_id = join("-", compact([local.name, var.environment, var.instance]))
 
+  # Static sites leave out api, functions and vpc: no API, no Lambdas.
+  has_api     = try(local.manifest.api, null) != null
   api_auth    = try(local.manifest.api.auth, "none")
   api_package = coalesce(var.api_package, "${var.site_root}/build/api.zip")
-  spec        = yamldecode(file("${var.site_root}/${local.manifest.api.spec}"))
+  spec        = local.has_api ? yamldecode(file("${var.site_root}/${local.manifest.api.spec}")) : null
 
   functions = {
-    for f in local.manifest.functions : f.name => {
+    for f in try(local.manifest.functions, []) : f.name => {
       handler     = f.handler
       memory      = try(f.memory, 256)
       timeout     = try(f.timeout, 10)
@@ -60,7 +62,8 @@ data "aws_ssm_parameter" "env" {
 }
 
 data "aws_ssm_parameter" "vpc" {
-  name = "${var.platform_ssm_prefix}/vpc/${local.manifest.vpc}"
+  count = local.has_api ? 1 : 0
+  name  = "${var.platform_ssm_prefix}/vpc/${local.manifest.vpc}"
 }
 
 data "aws_ssm_parameter" "egress" {
@@ -71,7 +74,7 @@ data "aws_ssm_parameter" "egress" {
 locals {
   # Plain String parameters, so insecure_value keeps plan output readable.
   env    = jsondecode(data.aws_ssm_parameter.env.insecure_value)
-  vpc    = jsondecode(data.aws_ssm_parameter.vpc.insecure_value)
+  vpc    = one([for p in data.aws_ssm_parameter.vpc : jsondecode(p.insecure_value)])
   egress = { for k, p in data.aws_ssm_parameter.egress : k => jsondecode(p.insecure_value) }
 }
 
@@ -82,7 +85,7 @@ resource "terraform_data" "manifest_checks" {
   lifecycle {
     precondition {
       condition     = length(setsubtract(local.operation_ids, keys(local.functions))) == 0
-      error_message = "Every operationId in ${local.manifest.api.spec} must match a function name in microsite.yaml. Missing: ${join(", ", setsubtract(local.operation_ids, keys(local.functions)))}"
+      error_message = "Every operationId in ${try(local.manifest.api.spec, "the API spec")} must match a function name in microsite.yaml. Missing: ${join(", ", setsubtract(local.operation_ids, keys(local.functions)))}"
     }
     precondition {
       condition     = !(local.internal && local.api_auth != "none")

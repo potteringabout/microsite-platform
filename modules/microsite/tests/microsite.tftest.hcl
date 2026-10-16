@@ -89,7 +89,7 @@ run "public_site" {
   }
 
   assert {
-    condition     = module.api.stage_name == "live"
+    condition     = module.api[0].stage_name == "live"
     error_message = "API stage should be live."
   }
 
@@ -151,6 +151,54 @@ run "internal_site" {
   assert {
     condition     = aws_api_gateway_base_path_mapping.internal[0].base_path == "api"
     error_message = "Private API should be mapped under /api on the site's hostname."
+  }
+}
+
+run "static_public_site" {
+  command = plan
+
+  variables {
+    site_root   = "./tests/fixtures/static-public"
+    environment = "dev"
+  }
+
+  assert {
+    condition     = length(module.api) == 0 && length(module.function) == 0 && length(aws_security_group.functions) == 0
+    error_message = "Static sites get no API, functions or function security group."
+  }
+
+  assert {
+    condition     = length(module.cloudfront) == 1 && length(aws_cloudfront_function.api_prefix) == 0
+    error_message = "Static public sites get CloudFront without the /api origin."
+  }
+
+  assert {
+    condition     = output.url == "https://fixture-static.dev.apps.example.com" && output.api_id == null
+    error_message = "Static public site should have a URL and no API id."
+  }
+}
+
+run "static_internal_site" {
+  command = plan
+
+  variables {
+    site_root   = "./tests/fixtures/static-internal"
+    environment = "dev"
+  }
+
+  assert {
+    condition     = length(module.api) == 0 && length(aws_api_gateway_domain_name.internal) == 0
+    error_message = "Static internal sites get no private API or API domain."
+  }
+
+  assert {
+    condition     = length(aws_lb_listener_rule.api) == 0 && length(aws_lb_listener_rule.web) == 1 && length(aws_lb_listener_rule.root) == 1
+    error_message = "Static internal sites get the root and web ALB rules only."
+  }
+
+  assert {
+    condition     = keys(aws_lb_target_group.internal) == ["s3"] && length(aws_lb_target_group_attachment.internal) == 2
+    error_message = "Static internal sites only target the S3 endpoint."
   }
 }
 

@@ -3,12 +3,13 @@
 # authoriser. Teams only ever edit paths and schemas in the spec.
 #
 # Paths in the spec have no /api prefix: both front doors strip it.
+# Static sites (no api in the manifest) get no API at all.
 
 locals {
   http_methods = ["get", "put", "post", "delete", "patch", "head", "options"]
 
   operation_ids = toset(flatten([
-    for path, item in local.spec.paths : [
+    for path, item in try(local.spec.paths, {}) : [
       for method, op in item : op.operationId if contains(local.http_methods, method)
     ]
   ]))
@@ -33,7 +34,7 @@ locals {
   op_security = { for k, v in { security = [{ cognito = [] }] } : k => v if local.use_cognito }
 
   api_paths = {
-    for path, item in local.spec.paths : path => merge(item, {
+    for path, item in try(local.spec.paths, {}) : path => merge(item, {
       for method, op in item : method => merge(op, local.op_security, {
         "x-amazon-apigateway-integration" = {
           type       = "aws_proxy"
@@ -44,12 +45,12 @@ locals {
     })
   }
 
-  api_body = jsonencode(merge(local.spec, {
+  api_body = local.has_api ? jsonencode(merge(local.spec, {
     paths = local.api_paths
     components = merge(try(local.spec.components, {}), {
       securitySchemes = merge(try(local.spec.components.securitySchemes, {}), local.cognito_scheme)
     })
-  }))
+  })) : null
 
   # Private APIs only accept calls through the platform's execute-api endpoint.
   api_policy = local.internal ? jsonencode({
@@ -68,6 +69,7 @@ module "api" {
   # PLACEHOLDER: swap for the in-house API Gateway module, e.g.
   # source = "git::https://github.com/potteringabout/terraform-modules.git//api-gateway?ref=vX.Y.Z"
   source = "../placeholders/api-gateway-rest"
+  count  = local.has_api ? 1 : 0
 
   name             = local.site_id
   body             = local.api_body
@@ -80,4 +82,10 @@ module "api" {
   tags               = local.tags
 
   depends_on = [terraform_data.manifest_checks]
+}
+
+# The API had no count before static sites were supported (v1.0.0).
+moved {
+  from = module.api
+  to   = module.api[0]
 }

@@ -13,9 +13,21 @@ variable "web_acl_id" {
 
 variable "s3_bucket_regional_domain_name" { type = string }
 variable "spa_function_arn" { type = string }
-variable "api_domain_name" { type = string }
-variable "api_origin_path" { type = string }
-variable "api_function_arn" { type = string }
+# Leave the api_* inputs null for a site with no API.
+variable "api_domain_name" {
+  type    = string
+  default = null
+}
+
+variable "api_origin_path" {
+  type    = string
+  default = null
+}
+
+variable "api_function_arn" {
+  type    = string
+  default = null
+}
 
 variable "price_class" {
   type    = string

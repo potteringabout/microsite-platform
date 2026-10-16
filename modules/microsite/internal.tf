@@ -5,6 +5,7 @@
 #              private API by a private custom domain with base path "api"
 #   /*      -> the platform's S3 interface endpoint; the bucket is named after
 #              the hostname so S3 resolves it from the Host header
+# Static sites get only the S3 path: no private API, domain or /api/* rule.
 #
 # Known gap (see README): the ALB cannot rewrite deep links to /index.html, so
 # internal frontends use hash-based routes for now.
@@ -37,7 +38,7 @@ resource "aws_s3_bucket_policy" "internal" {
 # --- Private custom domain so the ALB can reach this site's private API -----
 
 resource "aws_api_gateway_domain_name" "internal" {
-  count           = local.internal ? 1 : 0
+  count           = local.internal && local.has_api ? 1 : 0
   domain_name     = local.host
   certificate_arn = local.env.internal.certificate_arn
   security_policy = "TLS_1_2"
@@ -61,17 +62,17 @@ resource "aws_api_gateway_domain_name" "internal" {
 }
 
 resource "aws_api_gateway_domain_name_access_association" "internal" {
-  count                          = local.internal ? 1 : 0
-  access_association_source      = local.env.internal.execute_api_vpce_id
+  count                          = local.internal && local.has_api ? 1 : 0
+  access_association_source     = local.env.internal.execute_api_vpce_id
   access_association_source_type = "VPCE"
   domain_name_arn                = aws_api_gateway_domain_name.internal[0].arn
   tags                           = local.tags
 }
 
 resource "aws_api_gateway_base_path_mapping" "internal" {
-  count          = local.internal ? 1 : 0
-  api_id         = module.api.id
-  stage_name     = module.api.stage_name
+  count          = local.internal && local.has_api ? 1 : 0
+  api_id         = module.api[0].id
+  stage_name     = module.api[0].stage_name
   domain_name    = aws_api_gateway_domain_name.internal[0].domain_name
   domain_name_id = aws_api_gateway_domain_name.internal[0].domain_name_id
   base_path      = "api"
@@ -80,10 +81,10 @@ resource "aws_api_gateway_base_path_mapping" "internal" {
 # --- ALB target groups: the shared VPC endpoints' ENI addresses -------------
 
 data "aws_vpc_endpoint" "internal" {
-  for_each = local.internal ? {
-    s3          = local.env.internal.s3_vpce_id
-    execute_api = local.env.internal.execute_api_vpce_id
-  } : {}
+  for_each = local.internal ? merge(
+    { s3 = local.env.internal.s3_vpce_id },
+    local.has_api ? { execute_api = local.env.internal.execute_api_vpce_id } : {},
+  ) : {}
   id = each.value
 }
 
@@ -169,7 +170,7 @@ resource "aws_lb_listener_rule" "root" {
 }
 
 resource "aws_lb_listener_rule" "api" {
-  count        = local.internal ? 1 : 0
+  count        = local.internal && local.has_api ? 1 : 0
   listener_arn = local.env.internal.alb_listener_arn
 
   condition {

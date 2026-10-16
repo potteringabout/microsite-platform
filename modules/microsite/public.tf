@@ -1,6 +1,7 @@
 # exposure: public
 # CloudFront + WAF in front of an S3 origin (OAC) and the regional API.
 # /api/* goes to API Gateway on the same hostname, so there is no CORS.
+# Static sites get the S3 origin only.
 
 module "public_bucket" {
   # PLACEHOLDER: swap for the in-house S3 module.
@@ -28,7 +29,7 @@ resource "aws_cloudfront_function" "spa_rewrite" {
 }
 
 resource "aws_cloudfront_function" "api_prefix" {
-  count   = local.public ? 1 : 0
+  count   = local.public && local.has_api ? 1 : 0
   name    = "${local.site_id}-api"
   runtime = "cloudfront-js-2.0"
   comment = "Strip /api before forwarding to API Gateway"
@@ -56,9 +57,9 @@ module "cloudfront" {
   s3_bucket_regional_domain_name = module.public_bucket[0].bucket_regional_domain_name
   spa_function_arn               = aws_cloudfront_function.spa_rewrite[0].arn
 
-  api_domain_name  = module.api.regional_domain_name
-  api_origin_path  = "/${module.api.stage_name}"
-  api_function_arn = aws_cloudfront_function.api_prefix[0].arn
+  api_domain_name  = local.has_api ? module.api[0].regional_domain_name : null
+  api_origin_path  = local.has_api ? "/${module.api[0].stage_name}" : null
+  api_function_arn = local.has_api ? aws_cloudfront_function.api_prefix[0].arn : null
 
   tags = local.tags
 }

@@ -35,6 +35,28 @@ In each job the site is checked out at the workspace root and this repo at
 `.platform/`; Terraform runs in `.platform/` with
 `-var site_root=$GITHUB_WORKSPACE`.
 
+### Static sites
+
+A manifest with no `api`, `functions` or `vpc` is a static site (since
+v1.1.0): just the bucket and the front door.
+
+```yaml
+name: team-handbook
+owner: docs-team
+exposure: internal
+```
+
+| | With an API | Static |
+|---|---|---|
+| Public | CloudFront (S3 + `/api/*` origins), WAF, regional API, Lambdas | CloudFront (S3 only), WAF |
+| Internal | ALB rules for `/` and `/api/*`, private API + domain, Lambdas | ALB rules for `/` only, S3 endpoint target |
+
+`api` and `functions` go together, and `api` needs `vpc`; the schema
+enforces both. Adding an API to a static site later is just adding the
+three keys.
+
+### Private repo access
+
 While this repo is private:
 
 - Settings → Actions → General → **Access**: allow repositories in the
