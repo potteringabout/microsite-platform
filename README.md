@@ -55,6 +55,35 @@ exposure: internal
 enforces both. Adding an API to a static site later is just adding the
 three keys.
 
+### Frontend: built or plain files
+
+`frontend.output` (default `web/dist`) is the folder that gets published.
+It is either what `npm run build` in `web/` produces, or, with no
+`web/package.json`, a folder of plain HTML, CSS and images committed as-is:
+
+```yaml
+frontend:
+  output: site      # site/index.html, site/about.html, ...
+```
+
+The build fails if the folder has no `index.html`. Files are published
+with three cache rules:
+
+| Files | Cache-Control | Why |
+|---|---|---|
+| `assets/*` | `max-age=31536000, immutable` | Vite content-hashes everything here |
+| `*.html` | `no-cache` | New pages show on the next request |
+| everything else | `max-age=300` | Plain CSS, images, favicon: not hashed |
+
+Only put content-hashed files in `assets/`. Public sites also invalidate
+CloudFront (`/*`) on every deploy.
+
+Two routing limits apply to plain multi-page sites. On public sites, any
+path without a `.` is served `index.html` (for client-side routes), so link
+to `/about.html`, not `/about` or `/about/`. On internal sites, S3 behind
+the ALB does not serve `docs/index.html` for `/docs/`, so the same advice
+holds.
+
 ### Private repo access
 
 While this repo is private:

@@ -90,6 +90,17 @@ jobs:
         run: make test PLATFORM_DIR=.platform
       - name: Build frontend
         run: make build
+      - name: Check frontend output
+        id: frontend
+        run: |
+          # frontend.output is web/dist for a Vite build, or a folder of plain
+          # files committed as-is (no web/package.json, nothing to build).
+          output=$(yq '.frontend.output // "web/dist"' microsite.yaml)
+          if [ ! -f "${output}/index.html" ]; then
+            echo "::error file=microsite.yaml::frontend.output '${output}' has no index.html after the build" >&2
+            exit 1
+          fi
+          echo "output=${output}" >> "$GITHUB_OUTPUT"
       - name: Package API
         run: |
           if [ "$(yq 'has("api")' microsite.yaml)" = "true" ]; then
@@ -103,7 +114,7 @@ jobs:
         with:
           name: site
           path: |
-            web/dist
+            ${{ steps.frontend.outputs.output }}
             build/api.zip
           retention-days: 7
 
@@ -173,14 +184,22 @@ jobs:
         run: |
           bucket=$(terraform output -raw web_bucket)
           output=$(yq '.frontend.output // "web/dist"' ../microsite.yaml)
-          # Hashed assets cache forever; index.html is always revalidated.
-          aws s3 sync "../${output}" "s3://${bucket}" --delete --exclude index.html \
+          # Three cache tiers, each synced with --delete over its own files:
+          #   assets/*  content-hashed by Vite, so cached forever
+          #   *.html    always revalidated, so new pages show at once
+          #   the rest  (plain CSS, images, favicon) not hashed: five minutes
+          aws s3 sync "../${output}" "s3://${bucket}" --delete \
+            --exclude "*" --include "assets/*" \
             --cache-control "public, max-age=31536000, immutable"
-          aws s3 cp "../${output}/index.html" "s3://${bucket}/index.html" \
+          aws s3 sync "../${output}" "s3://${bucket}" --delete \
+            --exclude "*" --include "*.html" --exclude "assets/*" \
             --cache-control "no-cache"
+          aws s3 sync "../${output}" "s3://${bucket}" --delete \
+            --exclude "assets/*" --exclude "*.html" \
+            --cache-control "public, max-age=300"
           dist=$(terraform output -raw cloudfront_distribution_id 2>/dev/null || true)
           if [ -n "$dist" ] && [ "$dist" != "null" ]; then
-            aws cloudfront create-invalidation --distribution-id "$dist" --paths "/index.html" >/dev/null
+            aws cloudfront create-invalidation --distribution-id "$dist" --paths "/*" >/dev/null
           fi
           echo "url=$(terraform output -raw url)" >> "$GITHUB_OUTPUT"
           echo "has_api=$(yq 'has("api")' ../microsite.yaml)" >> "$GITHUB_OUTPUT"

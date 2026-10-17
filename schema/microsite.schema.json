@@ -42,7 +42,9 @@
         "output": {
           "type": "string",
           "default": "web/dist",
-          "description": "Directory produced by `npm run build` in web/."
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._/-]*$",
+          "not": { "pattern": "\\.\\." },
+          "description": "Folder holding index.html and the rest of the site, relative to the repo root: what `npm run build` in web/ produces, or a folder of plain files when there is no web/package.json."
         }
       }
     },
