@@ -12,9 +12,18 @@
 # .platform; Terraform runs in .platform with site_root pointing back up.
 #
 # Each GitHub environment (dev, test, prod) needs these variables:
-#   AWS_ROLE_ARN     role the workflow assumes via OIDC
-#   AWS_REGION       region the site deploys to
-#   TF_STATE_BUCKET  S3 bucket for Terraform state
+#   AWS_ROLE_ARN            role in the identity account the workflow assumes via OIDC
+#   AWS_REGION              region the site deploys to
+#   TF_STATE_BUCKET         state bucket in the identity account
+#   AWS_TARGET_ACCOUNT_ID   account the site deploys into
+# and optionally:
+#   TF_STATE_REGION         state bucket region, if not AWS_REGION
+#   AWS_TARGET_ROLE_NAME    role assumed in the target account (default microsite-deploy)
+#
+# OIDC credentials are for the identity account: Terraform's backend uses them
+# directly, then its provider assumes the target role. State lives at
+#   potteringabout/<repo>/<environment>/terraform.tfstate
+# with parallel instances (previews) under <environment>/<instance>/.
 # Put required reviewers on the prod environment to get the approval gate.
 
 name: microsite
@@ -129,6 +138,9 @@ jobs:
     outputs:
       url: ${{ steps.out.outputs.url }}
       has_api: ${{ steps.out.outputs.has_api }}
+    env:
+      TF_VAR_target_account_id: ${{ vars.AWS_TARGET_ACCOUNT_ID }}
+      TF_VAR_target_role_name: ${{ vars.AWS_TARGET_ROLE_NAME || 'microsite-deploy' }}
     defaults:
       run:
         working-directory: .platform
@@ -157,11 +169,12 @@ jobs:
 
       - name: Terraform init
         run: |
-          name=$(yq '.name' ../microsite.yaml)
+          key="potteringabout/${GITHUB_REPOSITORY#*/}/${{ inputs.environment }}"
+          [ -n "${{ inputs.instance }}" ] && key="${key}/${{ inputs.instance }}"
           terraform init -input=false \
             -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
-            -backend-config="key=microsites/${name}/${{ inputs.environment }}/${{ inputs.instance || 'main' }}.tfstate" \
-            -backend-config="region=${{ vars.AWS_REGION }}"
+            -backend-config="key=${key}/terraform.tfstate" \
+            -backend-config="region=${{ vars.TF_STATE_REGION || vars.AWS_REGION }}"
 
       - name: Terraform plan
         run: |
@@ -179,10 +192,28 @@ jobs:
       - name: Terraform apply
         run: terraform apply -input=false tfplan
 
-      - name: Publish frontend
+      # Read outputs while still holding identity-account credentials: the
+      # state is there, and the next step swaps them for the target role.
+      - name: Read outputs
         id: out
         run: |
-          bucket=$(terraform output -raw web_bucket)
+          echo "bucket=$(terraform output -raw web_bucket)" >> "$GITHUB_OUTPUT"
+          echo "dist=$(terraform output -raw cloudfront_distribution_id 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
+          echo "url=$(terraform output -raw url)" >> "$GITHUB_OUTPUT"
+          echo "has_api=$(yq 'has("api")' ../microsite.yaml)" >> "$GITHUB_OUTPUT"
+
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-chaining: true
+          role-skip-session-tagging: true
+          role-to-assume: arn:aws:iam::${{ vars.AWS_TARGET_ACCOUNT_ID }}:role/${{ vars.AWS_TARGET_ROLE_NAME || 'microsite-deploy' }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Publish frontend
+        env:
+          bucket: ${{ steps.out.outputs.bucket }}
+          dist: ${{ steps.out.outputs.dist }}
+        run: |
           output=$(yq '.frontend.output // "web/dist"' ../microsite.yaml)
           # Three cache tiers, each synced with --delete over its own files:
           #   assets/*  content-hashed by Vite, so cached forever
@@ -197,12 +228,9 @@ jobs:
           aws s3 sync "../${output}" "s3://${bucket}" --delete \
             --exclude "assets/*" --exclude "*.html" \
             --cache-control "public, max-age=300"
-          dist=$(terraform output -raw cloudfront_distribution_id 2>/dev/null || true)
           if [ -n "$dist" ] && [ "$dist" != "null" ]; then
             aws cloudfront create-invalidation --distribution-id "$dist" --paths "/*" >/dev/null
           fi
-          echo "url=$(terraform output -raw url)" >> "$GITHUB_OUTPUT"
-          echo "has_api=$(yq 'has("api")' ../microsite.yaml)" >> "$GITHUB_OUTPUT"
 
   smoke:
     if: ${{ !inputs.destroy }}
@@ -234,6 +262,9 @@ jobs:
     permissions:
       id-token: write
       contents: read
+    env:
+      TF_VAR_target_account_id: ${{ vars.AWS_TARGET_ACCOUNT_ID }}
+      TF_VAR_target_role_name: ${{ vars.AWS_TARGET_ROLE_NAME || 'microsite-deploy' }}
     defaults:
       run:
         working-directory: .platform
@@ -262,11 +293,12 @@ jobs:
             echo "Refusing to destroy the main prod instance from the pipeline." >&2
             exit 1
           fi
-          name=$(yq '.name' ../microsite.yaml)
+          key="potteringabout/${GITHUB_REPOSITORY#*/}/${{ inputs.environment }}"
+          [ -n "${{ inputs.instance }}" ] && key="${key}/${{ inputs.instance }}"
           terraform init -input=false \
             -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
-            -backend-config="key=microsites/${name}/${{ inputs.environment }}/${{ inputs.instance || 'main' }}.tfstate" \
-            -backend-config="region=${{ vars.AWS_REGION }}"
+            -backend-config="key=${key}/terraform.tfstate" \
+            -backend-config="region=${{ vars.TF_STATE_REGION || vars.AWS_REGION }}"
           # The plan reads the API zip's hash; an empty placeholder is enough to destroy.
           mkdir -p ../build && touch ../build/api.zip
           # VPC Lambdas can hold ENIs for a while after deletion.

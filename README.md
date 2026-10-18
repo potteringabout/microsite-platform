@@ -35,6 +35,21 @@ In each job the site is checked out at the workspace root and this repo at
 `.platform/`; Terraform runs in `.platform/` with
 `-var site_root=$GITHUB_WORKSPACE`.
 
+### AWS accounts
+
+The workflow's OIDC role is in an identity account, which also holds the
+Terraform state bucket. State for each site is at
+`potteringabout/<repo>/<environment>/terraform.tfstate`, with previews and
+other instances at `potteringabout/<repo>/<environment>/<instance>/terraform.tfstate`.
+After init, the AWS provider assumes a role in the target account, and the
+frontend publish step does the same.
+
+Each GitHub environment sets `AWS_ROLE_ARN`, `AWS_REGION`, `TF_STATE_BUCKET`
+and `AWS_TARGET_ACCOUNT_ID`, and optionally `TF_STATE_REGION` and
+`AWS_TARGET_ROLE_NAME` (default `microsite-deploy`). The target role must
+trust the identity role (`sts:AssumeRole`), and the SSM settings below live
+in the target account.
+
 ### Static sites
 
 A manifest with no `api`, `functions` or `vpc` is a static site (since
