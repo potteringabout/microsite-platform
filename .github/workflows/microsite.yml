@@ -43,6 +43,10 @@ on:
         description: Tear the instance down instead of deploying it
         type: boolean
         default: false
+      plan_only:
+        description: Build, plan and policy-check only; apply and publish nothing
+        type: boolean
+        default: false
       smoke_runner:
         description: Runner label for smoke tests. Internal sites need a runner inside the VPC.
         type: string
@@ -183,6 +187,7 @@ jobs:
             -var environment=${{ inputs.environment }} \
             -var instance=${{ inputs.instance }}
           terraform show -json tfplan > plan.json
+          { echo '```'; terraform show -no-color tfplan; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Policy check
         run: |
@@ -190,11 +195,13 @@ jobs:
           ./conftest test --policy policy plan.json
 
       - name: Terraform apply
+        if: ${{ !inputs.plan_only }}
         run: terraform apply -input=false tfplan
 
       # Read outputs while still holding identity-account credentials: the
       # state is there, and the next step swaps them for the target role.
       - name: Read outputs
+        if: ${{ !inputs.plan_only }}
         id: out
         run: |
           echo "bucket=$(terraform output -raw web_bucket)" >> "$GITHUB_OUTPUT"
@@ -203,6 +210,7 @@ jobs:
           echo "has_api=$(yq 'has("api")' ../microsite.yaml)" >> "$GITHUB_OUTPUT"
 
       - uses: aws-actions/configure-aws-credentials@v5
+        if: ${{ !inputs.plan_only }}
         with:
           role-chaining: true
           role-skip-session-tagging: true
@@ -210,6 +218,7 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: Publish frontend
+        if: ${{ !inputs.plan_only }}
         env:
           bucket: ${{ steps.out.outputs.bucket }}
           dist: ${{ steps.out.outputs.dist }}
@@ -233,7 +242,7 @@ jobs:
           fi
 
   smoke:
-    if: ${{ !inputs.destroy }}
+    if: ${{ !inputs.destroy && !inputs.plan_only }}
     needs: deploy
     runs-on: ${{ inputs.smoke_runner }}
     steps:

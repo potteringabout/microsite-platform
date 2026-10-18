@@ -31,6 +31,10 @@ secrets:
   platform_token: ${{ secrets.PLATFORM_REPO_TOKEN }}
 ```
 
+Optional inputs: `instance` (a parallel copy such as `pr-42`), `destroy`
+(tear the instance down), `plan_only` (build, plan and policy-check, then
+stop; the plan is written to the job summary) and `smoke_runner`.
+
 In each job the site is checked out at the workspace root and this repo at
 `.platform/`; Terraform runs in `.platform/` with
 `-var site_root=$GITHUB_WORKSPACE`.
