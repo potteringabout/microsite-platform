@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Check microsite.yaml before Terraform sees it.
 
-Runs the JSON schema, then the cross-file rules the schema cannot express:
-every operationId in the OpenAPI spec names a function, every function is
-used by a route, and every handler file exists. Static sites (no api) only
-need the schema.
+Runs the JSON schema, then the rules the schema cannot express: auth and
+the deprecated api.auth agree, every operationId in the OpenAPI spec names
+a function, every function is used by a route, and every handler file
+exists. Static sites (no api) only need the schema.
 
 Usage: python3 scripts/validate_manifest.py [site_root]
 Needs: pip install pyyaml jsonschema
@@ -27,7 +27,14 @@ def main(root: Path) -> int:
         f"microsite.yaml: {'/'.join(map(str, e.absolute_path)) or '(root)'}: {e.message}"
         for e in Draft202012Validator(schema).iter_errors(manifest)
     ]
-    if errors or "api" not in manifest:
+    if errors:
+        return report(errors)
+
+    legacy_auth = (manifest.get("api") or {}).get("auth", "none")
+    if "auth" in manifest and legacy_auth != "none" and manifest["auth"] != legacy_auth:
+        errors.append(f"microsite.yaml: auth is '{manifest['auth']}' but api.auth is '{legacy_auth}'; api.auth is deprecated, so remove it")
+
+    if "api" not in manifest:
         return report(errors)
 
     spec_path = root / manifest["api"]["spec"]

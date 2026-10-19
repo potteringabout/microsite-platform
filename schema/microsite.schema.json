@@ -23,7 +23,11 @@
     },
     "exposure": {
       "enum": ["public", "internal"],
-      "description": "public = CloudFront + WAF; internal = internal ALB in the shared VPC with OIDC sign-in."
+      "description": "public = CloudFront + WAF; internal = internal ALB in the shared VPC, with sign-in at the ALB."
+    },
+    "auth": {
+      "enum": ["corporate", "cognito", "none"],
+      "description": "Who can use the site. corporate = corporate sign-in at the ALB (internal sites only; their default). cognito = the platform's Cognito user pool: at the ALB on internal sites, and on public sites the frontend signs in and the API checks the token (public sites need an api). none = anyone (public sites only; their default)."
     },
     "domain": {
       "type": "string",
@@ -61,7 +65,7 @@
         "auth": {
           "enum": ["none", "cognito"],
           "default": "none",
-          "description": "API authoriser for public sites. Internal sites always sign in at the ALB."
+          "description": "Deprecated since v1.1.0: use the top-level auth. cognito here still means auth: cognito on a public site."
         }
       }
     },
@@ -119,9 +123,25 @@
       "if": { "properties": { "exposure": { "const": "internal" } } },
       "then": {
         "properties": {
+          "auth": { "enum": ["corporate", "cognito"] },
           "api": { "properties": { "auth": { "const": "none" } } }
         }
       }
+    },
+    {
+      "if": { "properties": { "exposure": { "const": "public" } } },
+      "then": {
+        "properties": {
+          "auth": { "enum": ["none", "cognito"] }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["exposure", "auth"],
+        "properties": { "exposure": { "const": "public" }, "auth": { "const": "cognito" } }
+      },
+      "then": { "required": ["api"] }
     }
   ]
 }

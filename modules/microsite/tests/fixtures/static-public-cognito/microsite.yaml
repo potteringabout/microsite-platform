@@ -1,0 +1,4 @@
+name: fixture-static-cog
+owner: platform
+exposure: public
+auth: cognito

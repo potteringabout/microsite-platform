@@ -21,9 +21,22 @@ locals {
 
   # Static sites leave out api, functions and vpc: no API, no Lambdas.
   has_api     = try(local.manifest.api, null) != null
-  api_auth    = try(local.manifest.api.auth, "none")
   api_package = coalesce(var.api_package, "${var.site_root}/build/api.zip")
   spec        = local.has_api ? yamldecode(file("${var.site_root}/${local.manifest.api.spec}")) : null
+
+  # Who can use the site. The top-level `auth` wins; `api.auth: cognito` is
+  # the pre-v1.1 spelling and still means cognito. Defaults: corporate
+  # sign-in at the ALB for internal sites, open for public ones.
+  manifest_auth   = try(local.manifest.auth, null)
+  legacy_api_auth = try(local.manifest.api.auth, "none")
+  auth            = coalesce(
+    local.manifest_auth,
+    local.legacy_api_auth == "cognito" ? "cognito" : null,
+    local.internal ? "corporate" : "none",
+  )
+  use_cognito    = local.auth == "cognito"
+  use_corp_oidc  = local.internal && local.auth == "corporate"
+  api_authoriser = local.use_cognito && local.has_api
 
   functions = {
     for f in try(local.manifest.functions, []) : f.name => {
@@ -88,12 +101,24 @@ resource "terraform_data" "manifest_checks" {
       error_message = "Every operationId in ${try(local.manifest.api.spec, "the API spec")} must match a function name in microsite.yaml. Missing: ${join(", ", setsubtract(local.operation_ids, keys(local.functions)))}"
     }
     precondition {
-      condition     = !(local.internal && local.api_auth != "none")
-      error_message = "Internal sites sign users in at the ALB; set api.auth to none."
+      condition     = local.internal ? contains(["corporate", "cognito"], local.auth) : contains(["none", "cognito"], local.auth)
+      error_message = "auth '${local.auth}' is not allowed for ${local.exposure} sites. Internal: corporate or cognito. Public: none or cognito."
     }
     precondition {
-      condition     = !(local.api_auth == "cognito" && try(local.env.cognito_user_pool_arn, "") == "")
-      error_message = "api.auth is cognito but the platform has not published cognito_user_pool_arn for ${var.environment}."
+      condition     = local.manifest_auth == null || local.legacy_api_auth == "none" || local.manifest_auth == local.legacy_api_auth
+      error_message = "auth and api.auth disagree. api.auth is deprecated: remove it and keep the top-level auth."
+    }
+    precondition {
+      condition     = !(local.internal && local.legacy_api_auth != "none")
+      error_message = "Internal sites sign in at the ALB: use the top-level auth (corporate or cognito), not api.auth."
+    }
+    precondition {
+      condition     = !(local.public && local.use_cognito && !local.has_api)
+      error_message = "auth: cognito on a public site protects its API, and this site has none. Public static files cannot be put behind Cognito."
+    }
+    precondition {
+      condition     = !local.use_cognito || (local.cognito_user_pool_id != "" && local.cognito_domain != "")
+      error_message = "auth is cognito but the platform has not published cognito_user_pool_arn and cognito_domain for ${var.environment}."
     }
   }
 }

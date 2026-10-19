@@ -16,6 +16,7 @@ mock_provider "aws" {
           "log_retention_days": 30,
           "alarm_topic_arn": "arn:aws:sns:eu-west-2:111111111111:alarms",
           "cognito_user_pool_arn": "arn:aws:cognito-idp:eu-west-2:111111111111:userpool/eu-west-2_abc",
+          "cognito_domain": "login.dev.apps.example.com",
           "public": {
             "zone_name": "dev.apps.example.com",
             "zone_id": "Z111PUBLIC",
@@ -94,8 +95,28 @@ run "public_site" {
   }
 
   assert {
-    condition     = keys(local.cognito_scheme) == ["cognito"] && local.op_security.security[0].cognito == []
-    error_message = "auth: cognito should add the Cognito authoriser to the spec."
+    condition     = local.auth == "cognito"
+    error_message = "The deprecated api.auth: cognito should still mean auth: cognito."
+  }
+
+  assert {
+    condition     = keys(local.cognito_scheme) == ["cognito"] && local.op_security.security[0].cognito == ["openid"]
+    error_message = "auth: cognito should add the Cognito authoriser, requiring the openid scope, to the spec."
+  }
+
+  assert {
+    condition     = local.cognito_scheme.cognito.name == "Authorization"
+    error_message = "On public sites the browser sends the token in the Authorization header."
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_client.site[0].generate_secret == false && contains(aws_cognito_user_pool_client.site[0].callback_urls, "https://fixture-public-pr-7.dev.apps.example.com/")
+    error_message = "Public sites get a public app client (no secret) calling back to the site root."
+  }
+
+  assert {
+    condition     = output.frontend_config.auth == "cognito" && output.frontend_config.cognito.domain == "login.dev.apps.example.com"
+    error_message = "The frontend config should tell a public site's browser where to sign in."
   }
 
   assert {
@@ -152,6 +173,72 @@ run "internal_site" {
     condition     = aws_api_gateway_base_path_mapping.internal[0].base_path == "api"
     error_message = "Private API should be mapped under /api on the site's hostname."
   }
+
+  assert {
+    condition     = local.auth == "corporate" && aws_lb_listener_rule.web[0].action[0].type == "authenticate-oidc"
+    error_message = "Internal sites default to corporate sign-in at the ALB."
+  }
+
+  assert {
+    condition     = length(aws_cognito_user_pool_client.site) == 0 && length(local.cognito_scheme) == 0
+    error_message = "Corporate sign-in needs no Cognito client or API authoriser."
+  }
+}
+
+run "internal_cognito_site" {
+  command = plan
+
+  variables {
+    site_root   = "./tests/fixtures/internal-cognito"
+    environment = "dev"
+    api_package = "./tests/fixtures/api.zip"
+  }
+
+  assert {
+    condition     = aws_lb_listener_rule.web[0].action[0].type == "authenticate-cognito" && aws_lb_listener_rule.api[0].action[0].type == "authenticate-cognito"
+    error_message = "auth: cognito on an internal site should sign in with Cognito at the ALB."
+  }
+
+  assert {
+    condition     = aws_lb_listener_rule.api[0].action[0].authenticate_cognito[0].on_unauthenticated_request == "deny" && aws_lb_listener_rule.web[0].action[0].authenticate_cognito[0].on_unauthenticated_request == "authenticate"
+    error_message = "API calls should get a 401; page loads should be sent to sign in."
+  }
+
+  assert {
+    condition     = length(data.aws_ssm_parameter.oidc) == 0
+    error_message = "Cognito sites should not read the corporate OIDC settings."
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_client.site[0].generate_secret == true && aws_cognito_user_pool_client.site[0].user_pool_id == "eu-west-2_abc"
+    error_message = "Internal sites get a confidential client, for the ALB, in the shared pool."
+  }
+
+  assert {
+    condition     = contains(aws_cognito_user_pool_client.site[0].callback_urls, "https://fixture-int-cognito.dev.apps.example.internal/oauth2/idpresponse")
+    error_message = "The ALB's callback is /oauth2/idpresponse on the site's hostname."
+  }
+
+  assert {
+    condition     = local.cognito_scheme.cognito.name == "x-amzn-oidc-accesstoken" && local.op_security.security[0].cognito == ["openid"]
+    error_message = "Behind the ALB, the authoriser should check the access token the ALB forwards."
+  }
+
+  assert {
+    condition     = output.frontend_config.cognito == null
+    error_message = "The ALB signs internal users in, so the browser needs no Cognito settings."
+  }
+}
+
+run "static_public_site_with_cognito_is_rejected" {
+  command = plan
+
+  variables {
+    site_root   = "./tests/fixtures/static-public-cognito"
+    environment = "dev"
+  }
+
+  expect_failures = [terraform_data.manifest_checks]
 }
 
 run "static_public_site" {

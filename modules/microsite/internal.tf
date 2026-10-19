@@ -1,6 +1,8 @@
 # exposure: internal
-# A host-based rule on the platform's shared internal ALB. Users sign in with
-# the corporate IdP at the ALB (authenticate-oidc). The ALB forwards:
+# A host-based rule on the platform's shared internal ALB. Users sign in at
+# the ALB: with the corporate IdP (auth: corporate, authenticate-oidc) or with
+# the platform's Cognito user pool (auth: cognito, authenticate-cognito). The
+# ALB forwards:
 #   /api/*  -> the platform's execute-api VPC endpoint, matched to this site's
 #              private API by a private custom domain with base path "api"
 #   /*      -> the platform's S3 interface endpoint; the bucket is named after
@@ -139,11 +141,11 @@ resource "aws_lb_target_group_attachment" "internal" {
 # highest; depends_on keeps this site's rules in the right relative order.
 
 locals {
-  oidc = local.internal ? jsondecode(data.aws_ssm_parameter.oidc[0].value) : null
+  oidc = local.use_corp_oidc ? jsondecode(data.aws_ssm_parameter.oidc[0].value) : null
 }
 
 data "aws_ssm_parameter" "oidc" {
-  count = local.internal ? 1 : 0
+  count = local.use_corp_oidc ? 1 : 0
   name  = "${var.platform_ssm_prefix}/${var.environment}/oidc"
 }
 
@@ -180,17 +182,35 @@ resource "aws_lb_listener_rule" "api" {
     path_pattern { values = ["/api/*"] }
   }
 
-  action {
-    type  = "authenticate-oidc"
-    order = 1
-    authenticate_oidc {
-      issuer                     = local.oidc.issuer
-      authorization_endpoint     = local.oidc.authorization_endpoint
-      token_endpoint             = local.oidc.token_endpoint
-      user_info_endpoint         = local.oidc.user_info_endpoint
-      client_id                  = local.oidc.client_id
-      client_secret              = local.oidc.client_secret
-      on_unauthenticated_request = "deny" # API calls get 401, not a login redirect
+  dynamic "action" {
+    for_each = local.use_corp_oidc ? [1] : []
+    content {
+      type  = "authenticate-oidc"
+      order = 1
+      authenticate_oidc {
+        issuer                     = local.oidc.issuer
+        authorization_endpoint     = local.oidc.authorization_endpoint
+        token_endpoint             = local.oidc.token_endpoint
+        user_info_endpoint         = local.oidc.user_info_endpoint
+        client_id                  = local.oidc.client_id
+        client_secret              = local.oidc.client_secret
+        on_unauthenticated_request = "deny" # API calls get 401, not a login redirect
+      }
+    }
+  }
+
+  dynamic "action" {
+    for_each = local.use_cognito ? [1] : []
+    content {
+      type  = "authenticate-cognito"
+      order = 1
+      authenticate_cognito {
+        user_pool_arn              = local.cognito_user_pool_arn
+        user_pool_client_id        = aws_cognito_user_pool_client.site[0].id
+        user_pool_domain           = local.cognito_domain
+        scope                      = join(" ", local.cognito_scopes)
+        on_unauthenticated_request = "deny" # API calls get 401, not a login redirect
+      }
     }
   }
 
@@ -212,17 +232,35 @@ resource "aws_lb_listener_rule" "web" {
     host_header { values = [local.host] }
   }
 
-  action {
-    type  = "authenticate-oidc"
-    order = 1
-    authenticate_oidc {
-      issuer                     = local.oidc.issuer
-      authorization_endpoint     = local.oidc.authorization_endpoint
-      token_endpoint             = local.oidc.token_endpoint
-      user_info_endpoint         = local.oidc.user_info_endpoint
-      client_id                  = local.oidc.client_id
-      client_secret              = local.oidc.client_secret
-      on_unauthenticated_request = "authenticate"
+  dynamic "action" {
+    for_each = local.use_corp_oidc ? [1] : []
+    content {
+      type  = "authenticate-oidc"
+      order = 1
+      authenticate_oidc {
+        issuer                     = local.oidc.issuer
+        authorization_endpoint     = local.oidc.authorization_endpoint
+        token_endpoint             = local.oidc.token_endpoint
+        user_info_endpoint         = local.oidc.user_info_endpoint
+        client_id                  = local.oidc.client_id
+        client_secret              = local.oidc.client_secret
+        on_unauthenticated_request = "authenticate"
+      }
+    }
+  }
+
+  dynamic "action" {
+    for_each = local.use_cognito ? [1] : []
+    content {
+      type  = "authenticate-cognito"
+      order = 1
+      authenticate_cognito {
+        user_pool_arn              = local.cognito_user_pool_arn
+        user_pool_client_id        = aws_cognito_user_pool_client.site[0].id
+        user_pool_domain           = local.cognito_domain
+        scope                      = join(" ", local.cognito_scopes)
+        on_unauthenticated_request = "authenticate"
+      }
     }
   }
 

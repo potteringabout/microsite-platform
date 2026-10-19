@@ -74,6 +74,38 @@ exposure: internal
 enforces both. Adding an API to a static site later is just adding the
 three keys.
 
+### Sign-in
+
+The manifest's top-level `auth` (since v1.1.0) says who can use the site:
+
+| `auth` | Internal sites | Public sites |
+|---|---|---|
+| `corporate` | Default. Corporate IdP at the ALB (`authenticate-oidc`) | Not allowed |
+| `cognito` | Shared Cognito pool at the ALB (`authenticate-cognito`), pages and API | Browser signs in (code + PKCE); API Gateway checks the token. Needs an `api` |
+| `none` | Not allowed | Default. Anyone |
+
+With `cognito`, each site instance gets its own app client in the shared
+pool, so every hostname, previews included, has its own callback URL. The
+API has a Cognito authoriser on every operation that checks an **access
+token** with the `openid` scope. Public browsers send it in
+`Authorization`; behind the ALB it arrives in `x-amzn-oidc-accesstoken`.
+Either way, handlers read the claims from
+`event.requestContext.authorizer.claims`.
+
+After each deploy the pipeline writes `/site-config.json` into the site
+(`frontend_config` output), uncached:
+
+```json
+{ "exposure": "public", "auth": "cognito",
+  "cognito": { "domain": "login.dev.apps.example.com", "client_id": "...", "scopes": ["openid", "email", "profile"] } }
+```
+
+`cognito` is set only where the browser signs in itself. The file name is
+the platform's: sites should not ship their own `site-config.json`.
+
+`api.auth: cognito`, the pre-v1.1.0 spelling, still means `auth: cognito`
+on a public site. It now needs the access token, not the ID token.
+
 ### Frontend: built or plain files
 
 `frontend.output` (default `web/dist`) is the folder that gets published.
@@ -141,6 +173,8 @@ All are `String` parameters holding JSON, except the OIDC one.
   "log_retention_days": 30,
   "alarm_topic_arn": "arn:aws:sns:...:microsite-alarms",
   "cognito_user_pool_arn": "arn:aws:cognito-idp:...",
+  "cognito_domain": "login.dev.apps.example.com",
+  "cognito_identity_providers": ["COGNITO"],
   "public": {
     "zone_name": "dev.apps.example.com",
     "zone_id": "Z...",
@@ -159,6 +193,13 @@ All are `String` parameters holding JSON, except the OIDC one.
   }
 }
 ```
+
+The `cognito_*` keys are needed only by sites with `auth: cognito`.
+`cognito_domain` is the pool's full sign-in hostname (a custom domain or
+`<prefix>.auth.<region>.amazoncognito.com`). `cognito_identity_providers`
+is optional and defaults to `["COGNITO"]`; name a federated IdP here to
+offer corporate sign-in through Cognito. The pool must be in the target
+account and region, because the ALB and the authoriser use it directly.
 
 The public certificate must cover `*.<public zone_name>` and live in
 us-east-1. The internal certificate must cover `*.<internal zone_name>` and

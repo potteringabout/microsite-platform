@@ -25,3 +25,21 @@ output "api_id" {
 output "function_names" {
   value = { for k, f in module.function : k => f.function_name }
 }
+
+output "auth" {
+  description = "Who can use the site: corporate, cognito or none."
+  value       = local.auth
+}
+
+output "frontend_config" {
+  description = "Published as /site-config.json so the frontend knows how users sign in. cognito is set only where the browser signs in itself (public sites with auth: cognito)."
+  value = {
+    exposure = local.exposure
+    auth     = local.auth
+    cognito  = local.public && local.use_cognito ? {
+      domain    = local.cognito_domain
+      client_id = one(aws_cognito_user_pool_client.site[*].id)
+      scopes    = local.cognito_scopes
+    } : null
+  }
+}
