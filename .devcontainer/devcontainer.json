@@ -28,7 +28,7 @@
         "redhat.vscode-yaml",
         "ms-python.python",
         "dbaeumer.vscode-eslint",
-        "tsandall.opa"
+        "Anthropic.claude-code"
       ]
     }
   }
