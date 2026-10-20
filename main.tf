@@ -67,3 +67,5 @@ output "exposure" { value = module.site.exposure }
 output "web_bucket" { value = module.site.web_bucket }
 output "cloudfront_distribution_id" { value = module.site.cloudfront_distribution_id }
 output "function_names" { value = module.site.function_names }
+output "auth" { value = module.site.auth }
+output "frontend_config" { value = module.site.frontend_config }

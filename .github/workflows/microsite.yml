@@ -208,6 +208,9 @@ jobs:
           echo "dist=$(terraform output -raw cloudfront_distribution_id 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
           echo "url=$(terraform output -raw url)" >> "$GITHUB_OUTPUT"
           echo "has_api=$(yq 'has("api")' ../microsite.yaml)" >> "$GITHUB_OUTPUT"
+          # How the frontend signs users in (see frontend_config in the module).
+          output=$(yq '.frontend.output // "web/dist"' ../microsite.yaml)
+          terraform output -json frontend_config > "../${output}/site-config.json"
 
       - uses: aws-actions/configure-aws-credentials@v5
         if: ${{ !inputs.plan_only }}
@@ -226,16 +229,17 @@ jobs:
           output=$(yq '.frontend.output // "web/dist"' ../microsite.yaml)
           # Three cache tiers, each synced with --delete over its own files:
           #   assets/*  content-hashed by Vite, so cached forever
-          #   *.html    always revalidated, so new pages show at once
+          #   *.html    always revalidated, so new pages show at once; the
+          #             platform's site-config.json too
           #   the rest  (plain CSS, images, favicon) not hashed: five minutes
           aws s3 sync "../${output}" "s3://${bucket}" --delete \
             --exclude "*" --include "assets/*" \
             --cache-control "public, max-age=31536000, immutable"
           aws s3 sync "../${output}" "s3://${bucket}" --delete \
-            --exclude "*" --include "*.html" --exclude "assets/*" \
+            --exclude "*" --include "*.html" --include "site-config.json" --exclude "assets/*" \
             --cache-control "no-cache"
           aws s3 sync "../${output}" "s3://${bucket}" --delete \
-            --exclude "assets/*" --exclude "*.html" \
+            --exclude "assets/*" --exclude "*.html" --exclude "site-config.json" \
             --cache-control "public, max-age=300"
           if [ -n "$dist" ] && [ "$dist" != "null" ]; then
             aws cloudfront create-invalidation --distribution-id "$dist" --paths "/*" >/dev/null

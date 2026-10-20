@@ -1,0 +1,8 @@
+{
+  // Inside the container: File > Open Workspace from File... and pick this
+  // file to see both repos in one window.
+  "folders": [
+    { "path": ".." },
+    { "path": "../../microsite-template" }
+  ]
+}

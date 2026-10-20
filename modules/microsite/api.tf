@@ -1,6 +1,14 @@
 # One REST API per site, built from the team's OpenAPI spec. The module adds
-# the Lambda integrations (matched by operationId) and, if asked, a Cognito
-# authoriser. Teams only ever edit paths and schemas in the spec.
+# the Lambda integrations (matched by operationId) and, for auth: cognito, a
+# Cognito authoriser on every operation. Teams only ever edit paths and
+# schemas in the spec.
+#
+# The authoriser checks a Cognito *access token* with the openid scope, so
+# handlers get the same claims behind both front doors:
+#   public   - the frontend signs in (code + PKCE) and sends the token in
+#              the Authorization header
+#   internal - the ALB signs the user in (authenticate-cognito) and forwards
+#              the token in x-amzn-oidc-accesstoken
 #
 # Paths in the spec have no /api prefix: both front doors strip it.
 # Static sites (no api in the manifest) get no API at all.
@@ -14,13 +22,13 @@ locals {
     ]
   ]))
 
-  use_cognito = local.api_auth == "cognito"
+  cognito_token_header = local.internal ? "x-amzn-oidc-accesstoken" : "Authorization"
 
   cognito_scheme = {
     for k, v in {
       cognito = {
         type                           = "apiKey"
-        name                           = "Authorization"
+        name                           = local.cognito_token_header
         in                             = "header"
         "x-amazon-apigateway-authtype" = "cognito_user_pools"
         "x-amazon-apigateway-authorizer" = {
@@ -28,10 +36,10 @@ locals {
           providerARNs = [try(local.env.cognito_user_pool_arn, "")]
         }
       }
-    } : k => v if local.use_cognito
+    } : k => v if local.api_authoriser
   }
 
-  op_security = { for k, v in { security = [{ cognito = [] }] } : k => v if local.use_cognito }
+  op_security = { for k, v in { security = [{ cognito = ["openid"] }] } : k => v if local.api_authoriser }
 
   api_paths = {
     for path, item in try(local.spec.paths, {}) : path => merge(item, {
