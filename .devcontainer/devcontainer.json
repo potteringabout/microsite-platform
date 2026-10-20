@@ -1,0 +1,35 @@
+{
+  // Opens microsite-platform with its sibling microsite-template mounted next
+  // to it. Both repos must be checked out side by side on the host.
+  "name": "microsites",
+  "build": { "dockerfile": "Dockerfile" },
+
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/microsite-platform,type=bind,consistency=cached",
+  "workspaceFolder": "/workspaces/microsite-platform",
+
+  "mounts": [
+    "source=${localWorkspaceFolder}/../microsite-template,target=/workspaces/microsite-template,type=bind,consistency=cached",
+    // Linux node_modules live in volumes so they don't clobber the Mac ones.
+    "source=microsite-template-web-node_modules,target=/workspaces/microsite-template/web/node_modules,type=volume",
+    "source=microsite-template-api-node_modules,target=/workspaces/microsite-template/api/node_modules,type=volume"
+  ],
+
+  "remoteUser": "node",
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+
+  // Vite dev server for `make dev` in microsite-template.
+  "forwardPorts": [5173],
+  "portsAttributes": { "5173": { "label": "microsite (make dev)" } },
+
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "hashicorp.terraform",
+        "redhat.vscode-yaml",
+        "ms-python.python",
+        "dbaeumer.vscode-eslint",
+        "tsandall.opa"
+      ]
+    }
+  }
+}
