@@ -1,6 +1,8 @@
 # exposure: public
 # CloudFront + WAF in front of an S3 origin (OAC) and the regional API.
 # /api/* goes to API Gateway on the same hostname, so there is no CORS.
+# CloudFront adds the API key the public API requires (api.tf), so callers
+# cannot skip the WAF by using the execute-api URL directly.
 # Static sites get the S3 origin only.
 
 module "public_bucket" {
@@ -60,6 +62,7 @@ module "cloudfront" {
   api_domain_name  = local.has_api ? module.api[0].regional_domain_name : null
   api_origin_path  = local.has_api ? "/${module.api[0].stage_name}" : null
   api_function_arn = local.has_api ? aws_cloudfront_function.api_prefix[0].arn : null
+  api_origin_key   = local.has_api ? aws_api_gateway_api_key.cloudfront[0].value : null
 
   tags = local.tags
 }

@@ -39,6 +39,12 @@ resource "aws_cloudfront_distribution" "this" {
       domain_name = var.api_domain_name
       origin_path = var.api_origin_path
 
+      # The API requires this key, so only CloudFront can call it.
+      custom_header {
+        name  = "x-api-key"
+        value = var.api_origin_key
+      }
+
       custom_origin_config {
         http_port              = 80
         https_port             = 443

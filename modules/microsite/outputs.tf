@@ -36,7 +36,7 @@ output "frontend_config" {
   value = {
     exposure = local.exposure
     auth     = local.auth
-    cognito  = local.public && local.use_cognito ? {
+    cognito = local.public && local.use_cognito ? {
       domain    = local.cognito_domain
       client_id = one(aws_cognito_user_pool_client.site[*].id)
       scopes    = local.cognito_scopes

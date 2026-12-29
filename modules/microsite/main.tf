@@ -29,7 +29,7 @@ locals {
   # sign-in at the ALB for internal sites, open for public ones.
   manifest_auth   = try(local.manifest.auth, null)
   legacy_api_auth = try(local.manifest.api.auth, "none")
-  auth            = coalesce(
+  auth = coalesce(
     local.manifest_auth,
     local.legacy_api_auth == "cognito" ? "cognito" : null,
     local.internal ? "corporate" : "none",

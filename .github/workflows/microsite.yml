@@ -1,15 +1,16 @@
 # Platform-owned reusable workflow: build, plan, policy-check, apply, publish,
 # smoke test. Sites call it from deploy.yml and never change it.
 #
-# Sites pin it to a release tag and pass the same tag as platform_ref, e.g.
-#   uses: potteringabout/microsite-platform/.github/workflows/microsite.yml@v1.0.0
+# Sites pin it to a release tag, e.g.
+#   uses: potteringabout/microsite-platform/.github/workflows/microsite.yml@v1.2.0
 #   with:
-#     platform_ref: v1.0.0
-#   secrets:
-#     platform_token: ${{ secrets.PLATFORM_REPO_TOKEN }}
+#     environment: dev
 #
 # The site repo is checked out at the workspace root and this repo at
 # .platform; Terraform runs in .platform with site_root pointing back up.
+# The platform is checked out at the commit this workflow file came from
+# (job_workflow_sha in the job's OIDC token), so the workflow and the
+# Terraform it runs are always the same release. Callers grant id-token: write.
 #
 # Each GitHub environment (dev, test, prod) needs these variables:
 #   AWS_ROLE_ARN            role in the identity account the workflow assumes via OIDC
@@ -52,12 +53,12 @@ on:
         type: string
         default: ubuntu-latest
       platform_ref:
-        description: Platform repo ref to check out. Must match the @ref in `uses:`.
+        description: Deprecated and ignored. The platform is checked out at this workflow's own commit.
         type: string
-        required: true
+        default: ""
     secrets:
       platform_token:
-        description: Token that can read this repo. Needed while it is private.
+        description: Deprecated and ignored. This repo is public.
         required: false
     outputs:
       url:
@@ -65,6 +66,10 @@ on:
 
 env:
   TF_IN_AUTOMATION: "true"
+  # Inputs reach shell steps only through these, never as ${{ }} in run:.
+  SITE_ENV: ${{ inputs.environment }}
+  SITE_INSTANCE: ${{ inputs.instance }}
+  PLATFORM_REF_INPUT: ${{ inputs.platform_ref }}
   TERRAFORM_VERSION: "1.16.5"
   CONFTEST_VERSION: "0.62.0"
 
@@ -76,13 +81,33 @@ jobs:
   build:
     if: ${{ !inputs.destroy }}
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
     steps:
+      - name: Check inputs and find this platform release
+        id: platform
+        working-directory: ${{ github.workspace }}
+        run: |
+          [[ "$SITE_ENV" =~ ^(dev|test|prod)$ ]] || { echo "::error::environment must be dev, test or prod" >&2; exit 1; }
+          [[ "$SITE_INSTANCE" =~ ^([a-z0-9-]{1,12})?$ ]] || { echo "::error::instance must be empty or up to 12 lowercase letters, digits or hyphens" >&2; exit 1; }
+          if [ -n "$PLATFORM_REF_INPUT" ]; then
+            echo "::warning::platform_ref is no longer needed and is ignored; remove it (and platform_token) from the caller."
+          fi
+          # The job's OIDC token names the commit this reusable workflow came from.
+          token=$(curl -sSf -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=microsite-platform" | jq -r .value)
+          payload=$(cut -d. -f2 <<<"$token" | tr '_-' '/+')
+          while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="${payload}="; done
+          sha=$(base64 -d <<<"$payload" | jq -r .job_workflow_sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Could not read job_workflow_sha from the OIDC token" >&2; exit 1; }
+          echo "Platform commit: $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5
         with:
           repository: potteringabout/microsite-platform
-          ref: ${{ inputs.platform_ref }}
-          token: ${{ secrets.platform_token || github.token }}
+          ref: ${{ steps.platform.outputs.sha }}
           path: .platform
 
       - uses: actions/setup-python@v6
@@ -149,12 +174,29 @@ jobs:
       run:
         working-directory: .platform
     steps:
+      - name: Check inputs and find this platform release
+        id: platform
+        working-directory: ${{ github.workspace }}
+        run: |
+          [[ "$SITE_ENV" =~ ^(dev|test|prod)$ ]] || { echo "::error::environment must be dev, test or prod" >&2; exit 1; }
+          [[ "$SITE_INSTANCE" =~ ^([a-z0-9-]{1,12})?$ ]] || { echo "::error::instance must be empty or up to 12 lowercase letters, digits or hyphens" >&2; exit 1; }
+          if [ -n "$PLATFORM_REF_INPUT" ]; then
+            echo "::warning::platform_ref is no longer needed and is ignored; remove it (and platform_token) from the caller."
+          fi
+          # The job's OIDC token names the commit this reusable workflow came from.
+          token=$(curl -sSf -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=microsite-platform" | jq -r .value)
+          payload=$(cut -d. -f2 <<<"$token" | tr '_-' '/+')
+          while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="${payload}="; done
+          sha=$(base64 -d <<<"$payload" | jq -r .job_workflow_sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Could not read job_workflow_sha from the OIDC token" >&2; exit 1; }
+          echo "Platform commit: $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5
         with:
           repository: potteringabout/microsite-platform
-          ref: ${{ inputs.platform_ref }}
-          token: ${{ secrets.platform_token || github.token }}
+          ref: ${{ steps.platform.outputs.sha }}
           path: .platform
       - uses: actions/download-artifact@v5
         with:
@@ -173,8 +215,8 @@ jobs:
 
       - name: Terraform init
         run: |
-          key="potteringabout/${GITHUB_REPOSITORY#*/}/${{ inputs.environment }}"
-          [ -n "${{ inputs.instance }}" ] && key="${key}/${{ inputs.instance }}"
+          key="potteringabout/${GITHUB_REPOSITORY#*/}/${SITE_ENV}"
+          [ -n "$SITE_INSTANCE" ] && key="${key}/${SITE_INSTANCE}"
           terraform init -input=false \
             -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
             -backend-config="key=${key}/terraform.tfstate" \
@@ -184,8 +226,8 @@ jobs:
         run: |
           terraform plan -input=false -out=tfplan \
             -var site_root="$GITHUB_WORKSPACE" \
-            -var environment=${{ inputs.environment }} \
-            -var instance=${{ inputs.instance }}
+            -var environment="$SITE_ENV" \
+            -var instance="$SITE_INSTANCE"
           terraform show -json tfplan > plan.json
           { echo '```'; terraform show -no-color tfplan; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
@@ -282,12 +324,29 @@ jobs:
       run:
         working-directory: .platform
     steps:
+      - name: Check inputs and find this platform release
+        id: platform
+        working-directory: ${{ github.workspace }}
+        run: |
+          [[ "$SITE_ENV" =~ ^(dev|test|prod)$ ]] || { echo "::error::environment must be dev, test or prod" >&2; exit 1; }
+          [[ "$SITE_INSTANCE" =~ ^([a-z0-9-]{1,12})?$ ]] || { echo "::error::instance must be empty or up to 12 lowercase letters, digits or hyphens" >&2; exit 1; }
+          if [ -n "$PLATFORM_REF_INPUT" ]; then
+            echo "::warning::platform_ref is no longer needed and is ignored; remove it (and platform_token) from the caller."
+          fi
+          # The job's OIDC token names the commit this reusable workflow came from.
+          token=$(curl -sSf -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=microsite-platform" | jq -r .value)
+          payload=$(cut -d. -f2 <<<"$token" | tr '_-' '/+')
+          while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="${payload}="; done
+          sha=$(base64 -d <<<"$payload" | jq -r .job_workflow_sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Could not read job_workflow_sha from the OIDC token" >&2; exit 1; }
+          echo "Platform commit: $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5
         with:
           repository: potteringabout/microsite-platform
-          ref: ${{ inputs.platform_ref }}
-          token: ${{ secrets.platform_token || github.token }}
+          ref: ${{ steps.platform.outputs.sha }}
           path: .platform
 
       - uses: aws-actions/configure-aws-credentials@v5
@@ -302,12 +361,12 @@ jobs:
 
       - name: Terraform destroy
         run: |
-          if [ "${{ inputs.environment }}" = "prod" ] && [ -z "${{ inputs.instance }}" ]; then
+          if [ "$SITE_ENV" = "prod" ] && [ -z "$SITE_INSTANCE" ]; then
             echo "Refusing to destroy the main prod instance from the pipeline." >&2
             exit 1
           fi
-          key="potteringabout/${GITHUB_REPOSITORY#*/}/${{ inputs.environment }}"
-          [ -n "${{ inputs.instance }}" ] && key="${key}/${{ inputs.instance }}"
+          key="potteringabout/${GITHUB_REPOSITORY#*/}/${SITE_ENV}"
+          [ -n "$SITE_INSTANCE" ] && key="${key}/${SITE_INSTANCE}"
           terraform init -input=false \
             -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
             -backend-config="key=${key}/terraform.tfstate" \
@@ -317,5 +376,5 @@ jobs:
           # VPC Lambdas can hold ENIs for a while after deletion.
           terraform destroy -input=false -auto-approve \
             -var site_root="$GITHUB_WORKSPACE" \
-            -var environment=${{ inputs.environment }} \
-            -var instance=${{ inputs.instance }}
+            -var environment="$SITE_ENV" \
+            -var instance="$SITE_INSTANCE"
