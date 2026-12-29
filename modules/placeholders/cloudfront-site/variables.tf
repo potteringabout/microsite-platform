@@ -29,6 +29,13 @@ variable "api_function_arn" {
   default = null
 }
 
+variable "api_origin_key" {
+  description = "API key sent to the API origin as x-api-key. Required with api_domain_name."
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
 variable "price_class" {
   type    = string
   default = "PriceClass_100"

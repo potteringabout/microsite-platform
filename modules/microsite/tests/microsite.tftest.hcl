@@ -128,6 +128,11 @@ run "public_site" {
     condition     = keys(module.function) == ["get-claim", "list-claims"]
     error_message = "One Lambda per manifest function."
   }
+
+  assert {
+    condition     = length(aws_api_gateway_usage_plan_key.cloudfront) == 1 && local.origin_key_scheme.cloudfront.name == "x-api-key" && local.op_security.security[0].cloudfront == []
+    error_message = "Public APIs should require the API key that only CloudFront sends."
+  }
 }
 
 run "public_site_prod_uses_manifest_domain" {
@@ -157,6 +162,11 @@ run "internal_site" {
   assert {
     condition     = output.url == "https://fixture-internal.dev.apps.example.internal"
     error_message = "Internal hostname should sit in the internal zone."
+  }
+
+  assert {
+    condition     = length(aws_api_gateway_api_key.cloudfront) == 0 && length(local.op_security) == 0
+    error_message = "Private APIs need no CloudFront key, and corporate sign-in adds no authoriser."
   }
 
   assert {

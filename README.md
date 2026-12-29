@@ -18,18 +18,26 @@ of this repo; they never copy its contents.
 
 ## How sites use it
 
-A site's `deploy.yml` calls the workflow at a tag and passes the same tag as
-`platform_ref`; its `Makefile` clones that tag into `.platform/` for
+A site's `deploy.yml` calls the workflow at a tag, and grants
+`id-token: write`; its `Makefile` clones the same tag into `.platform/` for
 `make validate`:
 
 ```yaml
-uses: potteringabout/microsite-platform/.github/workflows/microsite.yml@v1.0.0
-with:
-  platform_ref: v1.0.0
-  environment: dev
-secrets:
-  platform_token: ${{ secrets.PLATFORM_REPO_TOKEN }}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  dev:
+    uses: potteringabout/microsite-platform/.github/workflows/microsite.yml@v1.2.0
+    with:
+      environment: dev
 ```
+
+The workflow checks this repo out at the commit it was itself called from
+(`job_workflow_sha` in the job's OIDC token), so the workflow and the
+Terraform it runs are always the same release. Before v1.2.0 callers also
+passed `platform_ref` and `platform_token`; both are now ignored and can be
+deleted.
 
 Optional inputs: `instance` (a parallel copy such as `pr-42`), `destroy`
 (tear the instance down), `plan_only` (build, plan and policy-check, then
@@ -53,6 +61,22 @@ and `AWS_TARGET_ACCOUNT_ID`, and optionally `TF_STATE_REGION` and
 `AWS_TARGET_ROLE_NAME` (default `microsite-deploy`). The target role must
 trust the identity role (`sts:AssumeRole`), and the SSM settings below live
 in the target account.
+
+This repo is public, so anyone can call the workflow; only the identity
+role's trust policy decides who gets AWS credentials. Trust GitHub's OIDC
+provider only for this workflow, from your own repos:
+
+```json
+"Condition": {
+  "StringEquals": { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                    "token.actions.githubusercontent.com:repository_owner": "potteringabout" },
+  "StringLike":   { "token.actions.githubusercontent.com:job_workflow_ref":
+                    "potteringabout/microsite-platform/.github/workflows/microsite.yml@refs/tags/v*" }
+}
+```
+
+Without the `job_workflow_ref` condition, a site repo could add its own
+workflow, assume the role and run anything the role allows.
 
 ### Static sites
 
@@ -135,21 +159,36 @@ to `/about.html`, not `/about` or `/about/`. On internal sites, S3 behind
 the ALB does not serve `docs/index.html` for `/docs/`, so the same advice
 holds.
 
-### Private repo access
+### Internal front door
 
-While this repo is private:
+Sign-in on internal sites happens at the shared ALB, so the ALB must be the
+only way to reach a site's bucket and private API. Their policies check
+`aws:SourceVpce`, which anything that can reach those VPC endpoints passes.
+So the platform's S3 and execute-api interface endpoints (`s3_vpce_id`,
+`execute_api_vpce_id` below) must:
 
-- Settings → Actions → General → **Access**: allow repositories in the
-  organisation, so sites can call the workflow.
-- Sites pass `platform_token`: a token (ideally a GitHub App installation
-  token) with read access to this repo. A site's own `GITHUB_TOKEN` cannot
-  check out another private repo.
+- be used by the ALB only, not shared with other workloads, and
+- have a security group that allows 443 only from the ALB's security group.
+
+Functions reach S3 through the VPC's S3 gateway endpoint, not this one.
+
+The shared ALB allows 100 rules and 100 target groups by default. Each
+internal site instance uses 2 or 3 rules and 1 or 2 target groups, so
+watch the quotas as previews pile up.
+
+### Public API
+
+On public sites, CloudFront sends an API key (`x-api-key`, generated per
+site and kept in state) to the regional API, and every operation requires
+it. Calls straight to the `execute-api` URL get 403, so they cannot skip
+CloudFront and its WAF.
 
 ## Releasing
 
 Tag releases `vMAJOR.MINOR.PATCH` and push the tag. Sites upgrade by bumping
-the `@ref` and `platform_ref` in `deploy.yml` and `PLATFORM_REF` in their
-`Makefile` together. A change to the schema or policy that existing
+the `@ref` in their workflows and `PLATFORM_REF` in their `Makefile`
+together. Sites pin tags, so protect `v*` tags with a ruleset that blocks
+updates and deletion. A change to the schema or policy that existing
 manifests may fail is a major version.
 
 ## Testing

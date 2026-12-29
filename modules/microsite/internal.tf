@@ -65,7 +65,7 @@ resource "aws_api_gateway_domain_name" "internal" {
 
 resource "aws_api_gateway_domain_name_access_association" "internal" {
   count                          = local.internal && local.has_api ? 1 : 0
-  access_association_source     = local.env.internal.execute_api_vpce_id
+  access_association_source      = local.env.internal.execute_api_vpce_id
   access_association_source_type = "VPCE"
   domain_name_arn                = aws_api_gateway_domain_name.internal[0].arn
   tags                           = local.tags
@@ -138,7 +138,13 @@ resource "aws_lb_target_group_attachment" "internal" {
 
 # --- Listener rules on the shared ALB, evaluated in this order --------------
 # Priorities are left unset so AWS appends each rule after the current
-# highest; depends_on keeps this site's rules in the right relative order.
+# highest; depends_on keeps this site's rules in the right relative order on
+# create, and replace_triggered_by on the web rule keeps it there later.
+#
+# The ALB's sign-in is only a gate if the ALB is the only way in: the shared
+# S3 and execute-api endpoints must admit only the ALB's security group (see
+# "Internal front door" in the README). The bucket and API policies below
+# check aws:SourceVpce, which anything that can reach those endpoints passes.
 
 locals {
   oidc = local.use_corp_oidc ? jsondecode(data.aws_ssm_parameter.oidc[0].value) : null
@@ -272,6 +278,22 @@ resource "aws_lb_listener_rule" "web" {
 
   tags       = local.tags
   depends_on = [aws_lb_listener_rule.api]
+
+  # This host-only rule must come after the /api/* rule. Rules without a
+  # priority are appended, so when the API rule is added (a static site gains
+  # an API) or replaced, this rule is recreated behind it. That costs a few
+  # seconds of 404s for this site's pages during that one apply.
+  lifecycle {
+    replace_triggered_by = [terraform_data.api_rule]
+  }
+}
+
+# Tracks the API rule's id (null for a static site) so the web rule can be
+# replaced when it changes. replace_triggered_by cannot point at the API rule
+# itself, because a static site has no instance of it.
+resource "terraform_data" "api_rule" {
+  count = local.internal ? 1 : 0
+  input = one(aws_lb_listener_rule.api[*].id)
 }
 
 resource "aws_route53_record" "internal" {
